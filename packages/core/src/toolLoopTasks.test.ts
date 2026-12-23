@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ConversationApproval } from './approval/approvalGate.ts';
 import { createApprovalMemory } from './approval/approvalMemory.ts';
+import { createChatGuard } from './guards/chatGuard.ts';
 import { runConversation } from './toolLoop.ts';
 import type {
   AssistantMessage, ChatMessage, ChatRequest, ProviderSession, ToolCall, ToolCallOptions, ToolResumeOptions,
@@ -147,4 +148,53 @@ test('a run stopped before it began asks the source to resume nothing, shows no 
     { name: 'AbortError' });
   assert.deepEqual({ resumed: resumed.length, runs: calls.length, cards: shown.length, requests: requests.length },
     { resumed: 0, runs: 0, cards: 0, requests: 0 });
+});
+
+// The source can stop the run inside resume, before it gives back the wait for the order.
+function recoverOrders(stopAt?: string) {
+  const stop = new AbortController();
+  const started: string[] = [];
+  const { session, requests } = sessionAnswering();
+  const messages: ChatMessage[] = [
+    { role: 'user', content: 'Order both' },
+    { role: 'assistant', content: '', toolCalls: [CALL, { ...CALL, id: 'c2', arguments: { sku: 'A2' } }] },
+  ];
+  const tools: ToolSource = {
+    resume: (_name, id) => {
+      started.push(id);
+      if (id === stopAt) {
+        stop.abort();
+      }
+      return Promise.resolve(`Order ${id}`);
+    },
+    listTools: async () => { started.push('catalog'); return [ORDER]; },
+    callTool: async () => { started.push('tool'); return 'Order placed'; },
+  };
+  // The guard reads the conversation after the run's first check and before the first resume.
+  const guard = stopAt === 'before' ? { ...createChatGuard(), remember: () => stop.abort() } : undefined;
+  const run = runConversation({ session, tools, messages, guard, signal: stop.signal,
+    onToolCall: (call) => started.push(`call ${call.id}`),
+  });
+  return { run, started, requests, signal: stop.signal };
+}
+
+for (const [when, stopAt, expected] of [
+  ['before recovery', 'before', []],
+  ['during the first resume', 'c1', ['c1']],
+  ['during the last resume', 'c2', ['c1', 'c2']],
+] as const) {
+  test(`stopping ${when} starts no further resume and reads no catalog`, async () => {
+    const { run, started, requests, signal } = recoverOrders(stopAt);
+    await assert.rejects(run, (error) => error === signal.reason);
+    assert.deepEqual(started, expected, `started: ${started.join(', ')}`);
+    assert.equal(requests.length, 0);
+  });
+}
+
+test('both orders resume before the catalog is read and the model gets their results in order', async () => {
+  const { run, started, requests } = recoverOrders();
+  await run;
+  assert.deepEqual(started, ['c1', 'c2', 'catalog', 'call c1', 'call c2']);
+  assert.equal(requests.length, 1);
+  assert.deepEqual(toolResults(requests[0]), ['Order c1', 'Order c2']);
 });

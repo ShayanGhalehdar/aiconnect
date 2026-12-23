@@ -48,6 +48,7 @@ export function resumeWaiting(tools: ToolSource, calls: ToolCall[], run: Convers
   const images = run.options.toolImages === true;
   const waits = new Map<string, ResumedWait | null>();
   for (const call of calls) {
+    run.signal?.throwIfAborted();
     if (waits.has(call.id)) {
       continue;
     }

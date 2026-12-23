@@ -380,6 +380,8 @@ async function answerWaitingCalls(run: ConversationRun,
   const held = waiting.filter((call) => resumed.get(call.id));
   run.added.push(...unheldResults(waiting.filter((call) => !resumed.get(call.id))));
   if (tools && held.length > 0) {
+    // The last resume may have stopped the run, and the catalog request starts before untilStopped reads the signal.
+    run.signal?.throwIfAborted();
     const definitions = await untilStopped(catalog(tools), run.signal);
     run.added.push(...await answerToolCalls(run, held, { source: tools, definitions }, resumed));
   }
